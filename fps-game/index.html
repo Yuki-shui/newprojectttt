@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FPS - Raycaster</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    overflow: hidden;
+    font-family: 'Courier New', monospace;
+    user-select: none;
+  }
+  canvas { display: block; margin: 0 auto; }
+  #ui {
+    position: absolute;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 40px;
+    align-items: center;
+  }
+  .stat { color: #fff; font-size: 22px; font-weight: bold; text-shadow: 0 0 8px rgba(0,0,0,0.8); }
+  .stat span { color: #f44; }
+  .health-bar {
+    width: 200px; height: 16px;
+    background: #333;
+    border: 2px solid #555;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .health-fill {
+    height: 100%; width: 100%;
+    background: linear-gradient(90deg, #f44, #f84);
+    transition: width 0.3s;
+  }
+  #crosshair {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    width: 24px; height: 24px;
+    pointer-events: none;
+  }
+  #crosshair::before, #crosshair::after {
+    content: '';
+    position: absolute;
+    background: rgba(255,255,255,0.7);
+  }
+  #crosshair::before {
+    width: 2px; height: 100%;
+    left: 50%; transform: translateX(-50%);
+  }
+  #crosshair::after {
+    height: 2px; width: 100%;
+    top: 50%; transform: translateY(-50%);
+  }
+  #msg {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #fff;
+    font-size: 36px;
+    font-weight: bold;
+    text-align: center;
+    text-shadow: 0 0 20px rgba(0,0,0,0.9);
+    pointer-events: none;
+  }
+  #hint {
+    position: absolute;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: rgba(255,255,255,0.5);
+    font-size: 13px;
+    pointer-events: none;
+  }
+  #minimap {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    border: 2px solid #444;
+    border-radius: 4px;
+    opacity: 0.7;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div class="stat">❤️ <span id="hpVal">100</span></div>
+  <div class="health-bar"><div class="health-fill" id="hpBar"></div></div>
+  <div class="stat">🔫 <span id="ammoVal">30</span></div>
+  <div class="stat">💀 <span id="killVal">0</span></div>
+</div>
+<div id="crosshair"></div>
+<div id="msg"></div>
+<div id="hint">点击锁定鼠标 | WASD 移动 | 左键射击 | R 换弹 | 空格开始</div>
+<canvas id="minimap" width="160" height="160"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const minimap = document.getElementById('minimap');
+const mctx = minimap.getContext('2d');
+
+const W = () => canvas.width = window.innerWidth;
+const H = () => canvas.height = window.innerHeight;
+W(); H();
+window.addEventListener('resize', () => { W(); H(); });
+
+// ── Map ──
+// 0=empty, 1=wall, 2=wall (different color), 3=wall (different color)
+const MAP = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,2,2,2,0,0,0,0,0,0,0,0,0,0,0,0,2,2,2,0,0,1],
+  [1,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,1],
+  [1,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,3,3,3,3,0,0,0,0,0,0,3,3,3,3,0,0,0,1],
+  [1,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1],
+  [1,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1],
+  [1,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1],
+  [1,0,0,0,0,0,3,3,3,3,0,0,0,0,0,0,3,3,3,3,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,2,2,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,1],
+  [1,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,1],
+  [1,0,0,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,2,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+];
+
+const mapW = MAP[0].length, mapH = MAP.length;
+
+// ── Player ──
+let px = 3.5, py = 2.5, pa = 0;
+let pdx = Math.cos(pa), pdy = Math.sin(pa);
+const FOV = Math.PI / 3;
+const moveSpeed = 0.08;
+const rotSpeed = 0.045;
+
+let hp = 100, maxHp = 100;
+let ammo = 30, maxAmmo = 30;
+let kills = 0;
+let gameActive = false;
+let gameOver = false;
+
+// ── Enemies ──
+let enemies = [];
+const ENEMY_COUNT = 8;
+
+function spawnEnemies() {
+  enemies = [];
+  for (let i = 0; i < ENEMY_COUNT; i++) {
+    let ex, ey, valid;
+    do {
+      ex = 2 + Math.random() * (mapW - 4);
+      ey = 2 + Math.random() * (mapH - 4);
+      const mx = Math.floor(ex), my = Math.floor(ey);
+      valid = MAP[my][mx] === 0 && Math.hypot(ex - px, ey - py) > 4;
+    } while (!valid);
+    enemies.push({ x: ex, y: ey, hp: 40, alive: true, lastSeen: 0, alert: false });
+  }
+}
+
+// ── Raycasting ──
+const NUM_RAYS = canvas.width >> 1; // one ray per 2 pixels for performance
+const MAX_DEPTH = 20;
+
+function castRay(angle) {
+  const sin = Math.sin(angle), cos = Math.cos(angle);
+  // DDA
+  let mx = Math.floor(px), my = Math.floor(py);
+  const dx = Math.abs(1 / (cos || 1e-10)), dy = Math.abs(1 / (sin || 1e-10));
+  let sx, sy, stepX, stepY;
+
+  if (cos < 0) { sx = (px - mx) * dx; stepX = -1; }
+  else         { sx = (mx + 1 - px) * dx; stepX = 1; }
+  if (sin < 0) { sy = (py - my) * dy; stepY = -1; }
+  else         { sy = (my + 1 - py) * dy; stepY = 1; }
+
+  let side = 0;
+  for (let i = 0; i < 80; i++) {
+    if (sx < sy) { sx += dx; mx += stepX; side = 0; }
+    else         { sy += dy; my += stepY; side = 1; }
+    if (mx < 0 || mx >= mapW || my < 0 || my >= mapH) break;
+    const cell = MAP[my][mx];
+    if (cell > 0) {
+      const dist = side === 0 ? (mx - px + (1 - stepX) / 2) / cos
+                              : (my - py + (1 - stepY) / 2) / sin;
+      let wallX;
+      if (side === 0) wallX = py + dist * sin;
+      else            wallX = px + dist * cos;
+      wallX -= Math.floor(wallX);
+      return { dist, side, cell, wallX };
+    }
+  }
+  return null;
+}
+
+function castRays() {
+  const rays = [];
+  const halfW = canvas.width / 2;
+  for (let i = 0; i < NUM_RAYS; i++) {
+    const screenX = (i / NUM_RAYS) * canvas.width;
+    const angle = pa - FOV / 2 + (screenX / canvas.width) * FOV;
+    const hit = castRay(angle);
+    if (hit) {
+      hit.dist *= Math.cos(angle - pa); // fisheye correction
+      hit.screenX = screenX;
+      rays.push(hit);
+    }
+  }
+  return rays;
+}
+
+// ── Rendering ──
+const TEX_SIZE = 64;
+// Generate procedural textures
+function makeTex(colorFn) {
+  const c = document.createElement('canvas');
+  c.width = c.height = TEX_SIZE;
+  const t = c.getContext('2d');
+  const img = t.createImageData(TEX_SIZE, TEX_SIZE);
+  for (let y = 0; y < TEX_SIZE; y++) {
+    for (let x = 0; x < TEX_SIZE; x++) {
+      const [r, g, b] = colorFn(x, y);
+      const idx = (y * TEX_SIZE + x) * 4;
+      img.data[idx] = r;
+      img.data[idx + 1] = g;
+      img.data[idx + 2] = b;
+      img.data[idx + 3] = 255;
+    }
+  }
+  t.putImageData(img, 0, 0);
+  return c;
+}
+
+const tex1 = makeTex((x, y) => {
+  const c = 160 + Math.random() * 30;
+  return x < 2 || y < 2 || x >= TEX_SIZE - 2 || y >= TEX_SIZE - 2 ? [c, c, c] : [c + 30, c + 20, c + 10];
+}); // stone
+const tex2 = makeTex((x, y) => {
+  const c = 80 + Math.random() * 20;
+  const brick = (y % 16 < 2 || (x + (Math.floor(y/16)%2)*32) % 32 < 2);
+  return brick ? [c + 40, c + 20, c] : [c + 20, c + 10, c];
+}); // brick
+const tex3 = makeTex((x, y) => {
+  const c = 60 + Math.random() * 15;
+  const mortar = (y % 20 < 2 || x % 20 < 2);
+  return mortar ? [c + 50, c + 45, c + 40] : [c + 80, c + 75, c + 70];
+}); // concrete
+
+function texColor(tex, tx, ty) {
+  const p = tex.getContext('2d').getImageData(tx % TEX_SIZE, ty % TEX_SIZE, 1, 1).data;
+  return [p[0], p[1], p[2]];
+}
+
+function drawWalls(rays) {
+  if (rays.length === 0) return;
+  const h = canvas.height;
+  // Sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, h / 2);
+  skyGrad.addColorStop(0, '#1a1a3e');
+  skyGrad.addColorStop(1, '#2a2a4e');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, canvas.width, h / 2);
+  // Floor
+  const floorGrad = ctx.createLinearGradient(0, h / 2, 0, h);
+  floorGrad.addColorStop(0, '#333');
+  floorGrad.addColorStop(1, '#111');
+  ctx.fillStyle = floorGrad;
+  ctx.fillRect(0, h / 2, canvas.width, h / 2);
+
+  for (const r of rays) {
+    const { dist, side, cell, wallX, screenX } = r;
+    const lineH = h / dist;
+    const drawStart = (h - lineH) / 2;
+    // Shade by distance
+    const shade = Math.max(0, 1 - dist / MAX_DEPTH);
+    const darken = side ? 0.5 : 1;
+
+    // Use texture
+    const tex = cell === 1 ? tex1 : cell === 2 ? tex2 : tex3;
+    const tx = Math.floor(wallX * TEX_SIZE);
+    const colW = Math.ceil(canvas.width / NUM_RAYS);
+
+    // Sample a few vertical strips from the texture for speed
+    const tyStep = TEX_SIZE / lineH;
+    let ty = 0;
+    if (drawStart < 0) ty = -drawStart * tyStep;
+
+    const maxY = Math.min(h, drawStart + lineH);
+    const startY = Math.max(0, drawStart);
+
+    for (let y = startY; y < maxY; y++) {
+      const [r, g, b] = texColor(tex, tx, Math.floor(ty));
+      ty += tyStep;
+      const sr = Math.floor(r * shade * darken);
+      const sg = Math.floor(g * shade * darken);
+      const sb = Math.floor(b * shade * darken);
+      ctx.fillStyle = `rgb(${sr},${sg},${sb})`;
+      ctx.fillRect(screenX, y, colW + 1, 1);
+    }
+  }
+}
+
+function drawSprites() {
+  if (enemies.length === 0) return;
+
+  const h = canvas.height;
+  // Sort enemies by distance (far to near for correct overlap)
+  const sorted = enemies
+    .map((e, i) => ({ e, i, dist: Math.hypot(e.x - px, e.y - py) }))
+    .filter(s => s.e.alive)
+    .sort((a, b) => b.dist - a.dist);
+
+  for (const { e, dist } of sorted) {
+    // Angle to enemy
+    const dx = e.x - px, dy = e.y - py;
+    let angle = Math.atan2(dy, dx) - pa;
+    // Normalize angle
+    while (angle > Math.PI) angle -= 2 * Math.PI;
+    while (angle < -Math.PI) angle += 2 * Math.PI;
+    if (Math.abs(angle) > FOV / 1.5) continue;
+
+    const spriteH = h / dist * 0.6;
+    const screenX = canvas.width / 2 + (angle / (FOV / 2)) * canvas.width / 2;
+    const drawStartY = h / 2 - spriteH / 2;
+
+    // Enemy body (simple colored rectangle)
+    const shade = Math.max(0.15, 1 - dist / MAX_DEPTH);
+    const sx = screenX - spriteH / 4;
+    const sw = spriteH / 2;
+
+    // Body
+    const bodyR = Math.floor(180 * shade);
+    const bodyG = Math.floor(40 * shade);
+    const bodyB = Math.floor(40 * shade);
+    ctx.fillStyle = `rgb(${bodyR},${bodyG},${bodyB})`;
+    ctx.fillRect(sx, drawStartY + spriteH * 0.3, sw, spriteH * 0.5);
+
+    // Head
+    ctx.fillStyle = `rgb(${Math.floor(200*shade)},${Math.floor(180*shade)},${Math.floor(150*shade)})`;
+    const headSize = sw * 0.8;
+    ctx.fillRect(screenX - headSize / 2, drawStartY, headSize, spriteH * 0.35);
+
+    // Eyes (glow when alerted)
+    const eyeY = drawStartY + spriteH * 0.1;
+    const eyeR = e.alert ? 8 : 3;
+    ctx.fillStyle = e.alert ? '#f00' : '#300';
+    ctx.beginPath();
+    ctx.arc(screenX - headSize * 0.2, eyeY, eyeR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(screenX + headSize * 0.2, eyeY, eyeR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Health bar
+    const hpRatio = e.hp / 40;
+    const barW = sw;
+    const barH = 3;
+    const barY = drawStartY - 8;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(sx, barY, barW, barH);
+    ctx.fillStyle = hpRatio > 0.5 ? '#4f4' : hpRatio > 0.25 ? '#ff0' : '#f00';
+    ctx.fillRect(sx, barY, barW * hpRatio, barH);
+  }
+}
+
+function drawMinimap() {
+  mctx.clearRect(0, 0, minimap.width, minimap.height);
+  const scale = 6;
+  const offX = 12, offY = 12;
+
+  // Map
+  for (let y = 0; y < mapH; y++) {
+    for (let x = 0; x < mapW; x++) {
+      if (MAP[y][x] === 0) continue;
+      mctx.fillStyle = MAP[y][x] === 1 ? '#555' : MAP[y][x] === 2 ? '#865' : '#777';
+      mctx.fillRect(offX + x * scale, offY + y * scale, scale, scale);
+    }
+  }
+
+  // Enemies
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    mctx.fillStyle = '#f33';
+    mctx.fillRect(offX + e.x * scale - 1, offY + e.y * scale - 1, 3, 3);
+  }
+
+  // Player
+  mctx.fillStyle = '#0f0';
+  mctx.beginPath();
+  mctx.arc(offX + px * scale, offY + py * scale, 3, 0, Math.PI * 2);
+  mctx.fill();
+  // Direction line
+  mctx.strokeStyle = '#0f0';
+  mctx.lineWidth = 1.5;
+  mctx.beginPath();
+  mctx.moveTo(offX + px * scale, offY + py * scale);
+  mctx.lineTo(offX + (px + pdx * 2) * scale, offY + (py + pdy * 2) * scale);
+  mctx.stroke();
+}
+
+function drawGun() {
+  const w = canvas.width, h = canvas.height;
+  const gunW = 60, gunH = 80;
+  const gx = w / 2 - gunW / 2, gy = h - gunH + 10;
+
+  // Gun body
+  ctx.fillStyle = '#444';
+  ctx.fillRect(gx + 8, gy, gunW - 16, gunH * 0.7);
+  // Barrel
+  ctx.fillStyle = '#333';
+  ctx.fillRect(gx - 4, gy - 10, 12, gunH * 0.35);
+  // Grip
+  ctx.fillStyle = '#3a3a3a';
+  ctx.fillRect(gx + gunW - 24, gy + gunH * 0.5, 16, gunH * 0.4);
+  // Trigger guard
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(gx + gunW / 2, gy + gunH * 0.55, 14, 0, Math.PI);
+  ctx.stroke();
+  // Muzzle flash (when shooting)
+  if (muzzleFlash > 0) {
+    ctx.fillStyle = `rgba(255,200,50,${muzzleFlash})`;
+    ctx.beginPath();
+    ctx.arc(gx - 10, gy - 15, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `rgba(255,255,200,${muzzleFlash * 0.7})`;
+    ctx.beginPath();
+    ctx.arc(gx - 10, gy - 15, 8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+let muzzleFlash = 0;
+
+// ── Game Logic ──
+function canMove(x, y) {
+  const margin = 0.25;
+  const checks = [[x - margin, y - margin], [x + margin, y - margin], [x - margin, y + margin], [x + margin, y + margin]];
+  for (const [cx, cy] of checks) {
+    const mx = Math.floor(cx), my = Math.floor(cy);
+    if (mx < 0 || mx >= mapW || my < 0 || my >= mapH) return false;
+    if (MAP[my][mx] > 0) return false;
+  }
+  return true;
+}
+
+function enemyCanMove(x, y, ignoreIdx) {
+  const margin = 0.2;
+  const checks = [[x - margin, y - margin], [x + margin, y - margin], [x - margin, y + margin], [x + margin, y + margin]];
+  for (const [cx, cy] of checks) {
+    const mx = Math.floor(cx), my = Math.floor(cy);
+    if (mx < 0 || mx >= mapW || my < 0 || my >= mapH) return false;
+    if (MAP[my][mx] > 0) return false;
+    // Check other enemies
+    for (let i = 0; i < enemies.length; i++) {
+      if (i === ignoreIdx || !enemies[i].alive) continue;
+      if (Math.hypot(enemies[i].x - cx, enemies[i].y - cy) < 0.6) return false;
+    }
+  }
+  return true;
+}
+
+function updateEnemies() {
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (!e.alive) continue;
+
+    const dist = Math.hypot(e.x - px, e.y - py);
+    const dx = px - e.x, dy = py - e.y;
+    const distNorm = Math.max(dist, 0.001);
+    const ndx = dx / distNorm, ndy = dy / distNorm;
+
+    // Line of sight check
+    const angleToPlayer = Math.atan2(dy, dx);
+    const steps = Math.ceil(dist * 4);
+    let canSee = true;
+    for (let s = 1; s < steps; s++) {
+      const cx = e.x + ndx * s / 4;
+      const cy = e.y + ndy * s / 4;
+      const mx = Math.floor(cx), my = Math.floor(cy);
+      if (mx >= 0 && mx < mapW && my >= 0 && my < mapH && MAP[my][mx] > 0) {
+        canSee = false; break;
+      }
+    }
+
+    if (dist < 12 && canSee) {
+      e.alert = true;
+      e.lastSeen = Date.now();
+    } else if (Date.now() - e.lastSeen > 2000) {
+      e.alert = false;
+    }
+
+    if (e.alert) {
+      const speed = dist < 1.5 ? 0 : 0.025;
+      const nx = e.x + ndx * speed;
+      const ny = e.y + ndy * speed;
+      if (enemyCanMove(nx, e.y, i)) e.x = nx;
+      if (enemyCanMove(e.x, ny, i)) e.y = ny;
+
+      // Melee damage
+      if (dist < 0.7) {
+        hp -= 0.5;
+        if (hp <= 0) hp = 0;
+      }
+    }
+  }
+}
+
+function shoot() {
+  if (ammo <= 0) return;
+  ammo--;
+  muzzleFlash = 1;
+  updateAmmoUI();
+
+  // Check if any enemy is in crosshair
+  const hitDist = 10;
+  let closest = null, closestDist = hitDist;
+
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (!e.alive) continue;
+    const dx = e.x - px, dy = e.y - py;
+    const dist = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx);
+    let diff = angle - pa;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
+    while (diff < -Math.PI) diff += 2 * Math.PI;
+    if (Math.abs(diff) < 0.12 && dist < closestDist) {
+      // Ray check
+      const normX = dx / dist, normY = dy / dist;
+      let blocked = false;
+      for (let s = 1; s < Math.ceil(dist * 4); s++) {
+        const cx = px + normX * s / 4;
+        const cy = py + normY * s / 4;
+        const mx = Math.floor(cx), my = Math.floor(cy);
+        if (MAP[my][mx] > 0) { blocked = true; break; }
+      }
+      if (!blocked) {
+        closestDist = dist;
+        closest = i;
+      }
+    }
+  }
+
+  if (closest !== null) {
+    const dmg = 20 + Math.random() * 10;
+    enemies[closest].hp -= dmg;
+    enemies[closest].alert = true;
+    enemies[closest].lastSeen = Date.now();
+    if (enemies[closest].hp <= 0) {
+      enemies[closest].alive = false;
+      kills++;
+      updateKillUI();
+    }
+  }
+}
+
+function reload() {
+  ammo = maxAmmo;
+  updateAmmoUI();
+}
+
+function updateHPUI() {
+  document.getElementById('hpVal').textContent = Math.ceil(hp);
+  document.getElementById('hpBar').style.width = (hp / maxHp * 100) + '%';
+}
+
+function updateAmmoUI() {
+  document.getElementById('ammoVal').textContent = ammo;
+}
+
+function updateKillUI() {
+  document.getElementById('killVal').textContent = kills;
+}
+
+// ── Input ──
+const keys = {};
+document.addEventListener('keydown', e => { keys[e.key] = true; e.preventDefault(); });
+document.addEventListener('keyup', e => { keys[e.key] = false; e.preventDefault(); });
+
+let mouseDown = false;
+document.addEventListener('mousedown', e => {
+  if (e.button === 0) mouseDown = true;
+});
+document.addEventListener('mouseup', e => {
+  if (e.button === 0) mouseDown = false;
+});
+
+canvas.addEventListener('click', () => {
+  if (!gameActive) return;
+  canvas.requestPointerLock();
+});
+
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement !== canvas && gameActive && !gameOver) {
+    // Show hint
+    document.getElementById('hint').style.opacity = '1';
+  } else {
+    document.getElementById('hint').style.opacity = '0.3';
+  }
+});
+
+document.addEventListener('mousemove', e => {
+  if (!gameActive || document.pointerLockElement !== canvas) return;
+  pa += e.movementX * rotSpeed * 0.5;
+  // Keep angle in [0, 2PI]
+  while (pa < 0) pa += Math.PI * 2;
+  while (pa >= Math.PI * 2) pa -= Math.PI * 2;
+  pdx = Math.cos(pa);
+  pdy = Math.sin(pa);
+});
+
+// ── Main Loop ──
+function startGame() {
+  px = 3.5; py = 2.5; pa = 0;
+  hp = maxHp; ammo = maxAmmo; kills = 0;
+  gameActive = true; gameOver = false;
+  updateHPUI(); updateAmmoUI(); updateKillUI();
+  document.getElementById('msg').textContent = '';
+  spawnEnemies();
+  canvas.requestPointerLock();
+}
+
+function endGame(won) {
+  gameActive = false; gameOver = true;
+  document.exitPointerLock();
+  document.getElementById('msg').textContent = won ? '胜利！' : '游戏结束';
+  setTimeout(() => {
+    document.getElementById('msg').textContent += '\n按空格键重新开始';
+  }, 500);
+}
+
+function gameLoop() {
+  if (gameActive) {
+    // Movement
+    if (keys['w'] || keys['ArrowUp']) {
+      const nx = px + pdx * moveSpeed;
+      const ny = py + pdy * moveSpeed;
+      if (canMove(nx, py)) px = nx;
+      if (canMove(px, ny)) py = ny;
+    }
+    if (keys['s'] || keys['ArrowDown']) {
+      const nx = px - pdx * moveSpeed;
+      const ny = py - pdy * moveSpeed;
+      if (canMove(nx, py)) px = nx;
+      if (canMove(px, ny)) py = ny;
+    }
+    if (keys['a']) {
+      const nx = px + pdy * moveSpeed;
+      const ny = py - pdx * moveSpeed;
+      if (canMove(nx, py)) px = nx;
+      if (canMove(px, ny)) py = ny;
+    }
+    if (keys['d']) {
+      const nx = px - pdy * moveSpeed;
+      const ny = py + pdx * moveSpeed;
+      if (canMove(nx, py)) px = nx;
+      if (canMove(px, ny)) py = ny;
+    }
+    if (keys['r']) reload();
+
+    // Shooting
+    if (mouseDown) shoot();
+    muzzleFlash = Math.max(0, muzzleFlash - 0.15);
+
+    // Enemies
+    updateEnemies();
+
+    // HP check
+    if (hp <= 0) endGame(false);
+
+    // All dead?
+    if (enemies.every(e => !e.alive)) endGame(true);
+
+    updateHPUI();
+  }
+
+  // Render
+  const rays = castRays();
+  drawWalls(rays);
+  drawSprites();
+  drawGun();
+  drawMinimap();
+
+  requestAnimationFrame(gameLoop);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' && (!gameActive || gameOver)) {
+    e.preventDefault();
+    startGame();
+  }
+});
+
+// Start screen
+document.getElementById('msg').textContent = '按空格键开始';
+
+// Initial render
+const initRays = castRays();
+drawWalls(initRays);
+drawMinimap();
+gameLoop();
+</script>
+</body>
+</html>
